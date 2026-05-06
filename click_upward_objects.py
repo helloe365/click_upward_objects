@@ -9,8 +9,8 @@ import pyautogui
 
 
 '''
-你可以按实际游戏区域修改这里；None 表示全屏
 ROI 的格式是：
+采集区域：None 表示全屏；也可设为 (left, top, width, height)
 
 left：区域左上角 x
 top：区域左上角 y
@@ -19,7 +19,7 @@ height：区域高度
 '''
 ROI = None
 
-# 参数
+# 运动检测与点击参数（按画面情况调优）
 MIN_CONTOUR_AREA = 350
 UPWARD_DY_THRESHOLD = 2.5  # 连续两帧中心点至少上移这么多像素才算“向上运动”
 MAX_MATCH_DISTANCE = 70.0
@@ -38,8 +38,10 @@ class Track:
 
 
 def detect_motion_centers(prev_gray: np.ndarray, gray: np.ndarray) -> np.ndarray:
+    """基于帧差提取运动目标中心点。"""
     diff = cv2.absdiff(prev_gray, gray)
     _, motion_mask = cv2.threshold(diff, 20, 255, cv2.THRESH_BINARY)
+    # 先开运算去噪，再膨胀连通小块，提升轮廓稳定性
     motion_mask = cv2.morphologyEx(
         motion_mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8), iterations=1
     )
@@ -57,6 +59,7 @@ def detect_motion_centers(prev_gray: np.ndarray, gray: np.ndarray) -> np.ndarray
 
 
 def nearest_track_id(tracks: Dict[int, Track], cx: float, cy: float) -> int:
+    """在允许距离内找到与当前点最近的轨迹 ID，找不到返回 -1。"""
     best_id = -1
     best_dist = MAX_MATCH_DISTANCE
     for tid, t in tracks.items():
@@ -81,6 +84,7 @@ def main():
     start_time = time.time()
 
     with mss.mss() as sct:
+        # 组装截图区域（全屏或自定义 ROI）
         if ROI is None:
             monitor = sct.monitors[1]
         else:
@@ -105,6 +109,7 @@ def main():
             for cx, cy in centers:
                 tid = nearest_track_id(tracks, float(cx), float(cy))
                 if tid == -1:
+                    # 新目标：创建轨迹并等待下一帧确认运动方向
                     tid = next_track_id
                     next_track_id += 1
                     tracks[tid] = Track(x=float(cx), y=float(cy), last_seen=now, last_click=0.0)
@@ -119,11 +124,13 @@ def main():
                 active_ids.add(tid)
 
                 if dy >= UPWARD_DY_THRESHOLD and (now - track.last_click) >= CLICK_COOLDOWN:
+                    # 仅当“向上位移”且满足冷却时间时点击
                     abs_x = int(monitor["left"] + cx)
                     abs_y = int(monitor["top"] + cy)
                     pyautogui.click(abs_x, abs_y)
                     track.last_click = now
 
+            # 清理长时间未更新的轨迹，防止误匹配累积
             stale_ids = [tid for tid, t in tracks.items() if (now - t.last_seen) > TRACK_TTL]
             for tid in stale_ids:
                 tracks.pop(tid, None)
